@@ -68,3 +68,8 @@ A payment changes payment_status to PAID. The restaurant still explicitly accept
 - With two slots, dispatch checks feasible pickup and drop sequences and limits detours. Larger capacities retain the same slot guarantees and estimate each delivery separately. The simulator accelerates deliveries and does not drive an actual road network.
 - The optional model selects tools. Without OPENAI_API_KEY, local question rules invoke the same read-only functions. Answers are formatted from returned data. Ops delay statistics cover the latest support assessment per queried order.
 - This is an assessment implementation. Protect metrics, set data retention rules, configure backups and add a proper monitoring and incident response setup before a public production rollout.
+
+## Live demo
+
+- App: 
+- API docs: /docs
