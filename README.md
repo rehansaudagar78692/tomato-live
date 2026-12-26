@@ -1,4 +1,4 @@
-# Tomato Live
+﻿# Tomato Live
 
 A FastAPI backend for ordering food, verifying a payment, assigning a nearby rider and following a delivery over SSE. The API and background processes share a Python package. PostgreSQL owns orders, reservations and the durable queue. Redis GEO indexes fresh rider coordinates. Redis Streams wake up subscribers.
 
@@ -71,5 +71,5 @@ A payment changes payment_status to PAID. The restaurant still explicitly accept
 
 ## Live demo
 
-- App: 
-- API docs: /docs
+- App: https://tomato-live-production-2ea1b8af.up.railway.app
+- API docs: https://tomato-live-production-2ea1b8af.up.railway.app/docs
