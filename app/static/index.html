@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tomato Live demo</title>
+<style>
+:root{--bg:#faf7f5;--card:#fff;--ink:#1f1a18;--mute:#746a65;--line:#e8e0dc;--red:#d93a2b;--green:#1f8a55}
+@media(prefers-color-scheme:dark){:root{--bg:#161211;--card:#221c1a;--ink:#f3ece8;--mute:#a89c96;--line:#3a312d;--red:#ff6a57;--green:#4cc987}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+header,main{max-width:1000px;margin:auto;padding:16px}
+h1{margin:0;font-size:24px;color:var(--red)}h2{margin:0 0 10px;font-size:15px}
+p{margin:4px 0;color:var(--mute)}
+main{display:grid;gap:14px;grid-template-columns:320px 1fr}
+@media(max-width:760px){main{grid-template-columns:1fr}}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:14px;min-width:0}
+button,input{font:inherit;border-radius:8px;border:1px solid var(--line);padding:8px 10px;background:var(--card);color:var(--ink);width:100%}
+button{cursor:pointer;margin-top:6px;text-align:left}
+button.main{background:var(--red);border-color:var(--red);color:#fff;text-align:center;font-weight:600}
+button:disabled{opacity:.4;cursor:default}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.stats b{display:block;font-size:20px;overflow-wrap:anywhere}
+.stats span{color:var(--mute);font-size:13px}
+#steps{display:flex;gap:4px;margin-top:12px;flex-wrap:wrap}
+#steps div{flex:1;min-width:80px;border-top:4px solid var(--line);padding-top:4px;font-size:12px;color:var(--mute)}
+#steps div.on{border-color:var(--green);color:var(--ink)}
+svg{width:100%;height:320px;display:block}
+svg text{fill:var(--ink);font-size:12px}
+#log{max-height:180px;overflow:auto;font:12px/1.6 ui-monospace,monospace;color:var(--mute);overflow-wrap:anywhere}
+.err{color:var(--red)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Tomato Live</h1>
+  <p>Demo console. It creates test accounts and acts as customer, restaurant, rider and payment provider. Needs evaluation mode.</p>
+</header>
+<main>
+  <div>
+    <section>
+      <h2>Run</h2>
+      <button class="main" id="auto">Run full demo</button>
+      <p>Or go step by step:</p>
+      <button id="b0">1. Create test accounts</button>
+      <button id="b1" disabled>2. Customer places order</button>
+      <button id="b2" disabled>3. Send payment</button>
+      <button id="b3" disabled>4. Restaurant accepts</button>
+      <button id="b4" disabled>5. Food is ready</button>
+      <button id="b5" disabled>6. Rider accepts offer</button>
+      <button id="b6" disabled>7. Rider picks up</button>
+      <button id="b7" disabled>8. Rider delivers</button>
+    </section>
+    <section>
+      <h2>Payment test secret</h2>
+      <input id="secret" value="whsec_aiopen_r2_test" autocomplete="off">
+      <p>Must match PAYMENT_WEBHOOK_SECRET. Test values only.</p>
+    </section>
+  </div>
+  <div>
+    <section>
+      <div class="stats">
+        <div><span>Status</span><b id="status">No order</b></div>
+        <div><span>ETA</span><b id="eta">-</b></div>
+        <div><span>Total</span><b id="total">-</b></div>
+      </div>
+      <div id="steps"></div>
+    </section>
+    <section>
+      <h2>Live map</h2>
+      <svg id="map" viewBox="0 0 600 320" role="img" aria-label="Rider, pickup area and customer positions"></svg>
+    </section>
+    <section>
+      <h2>Support</h2>
+      <input id="q" value="Where is my order and why is it late?" maxlength="500">
+      <button id="ask" disabled>Ask</button>
+      <p id="answer"></p>
+    </section>
+    <section><h2>Activity</h2><div id="log" aria-live="polite"></div></section>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const STATES = ['PLACED','ACCEPTED','READY','PICKED_UP','DELIVERED'];
+let S = {}, stop = new AbortController(), pinger, busy = false;
+
+function log(msg, bad) {
+  const d = document.createElement('div');
+  d.textContent = new Date().toLocaleTimeString() + '  ' + msg;
+  if (bad) d.className = 'err';
+  $('log').prepend(d);
+}
+async function api(path, {actor, body, raw, headers = {}, method} = {}) {
+  if (actor) headers.Authorization = 'Bearer ' + actor.token;
+  if (body || raw) headers['Content-Type'] = 'application/json';
+  const res = await fetch('/api/' + path, {method: method || (body || raw ? 'POST' : 'GET'), headers,
+    body: raw || (body && JSON.stringify(body))});
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (path === 'eval/actors' && res.status === 404)
+      throw new Error('Evaluation mode is off. Set ENABLE_EVAL_ENDPOINTS=true.');
+    throw new Error(data.error ? data.error.message : 'Request failed (' + res.status + ')');
+  }
+  return data;
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function enable(step) {
+  for (let i = 1; i < 8; i++) $('b' + i).disabled = i !== step;
+}
+function showStatus(s) {
+  if (!s) return;
+  // Older history events can replay after a newer status, so never step backwards.
+  if (STATES.indexOf(s) < STATES.indexOf(S.status)) return;
+  S.status = s;
+  $('status').textContent = s.replace('_', ' ');
+  if (s === 'DELIVERED') $('eta').textContent = '0 min';
+  [...$('steps').children].forEach((d, i) => d.className = i <= STATES.indexOf(s) ? 'on' : '');
+}
+function draw() {
+  const svg = $('map'); svg.replaceChildren();
+  if (!S.centre) return;
+  const pts = [['Pickup area', S.centre, '#e8a21a'], ['Customer', S.drop, '#1f8a55']];
+  if (S.rider) pts.push(['Rider', S.rider, '#d93a2b']);
+  const xy = p => [300 + (p.lng - S.centre.lng) * 16000 - 90, 160 - (p.lat - S.centre.lat) * 16000 + 50];
+  const el = (tag, attrs, text) => {
+    const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (text) e.textContent = text;
+    svg.append(e);
+  };
+  const [ax, ay] = xy(S.centre), [bx, by] = xy(S.drop);
+  el('line', {x1: ax, y1: ay, x2: bx, y2: by, stroke: '#999', 'stroke-dasharray': '5 6'});
+  for (const [name, p, colour] of pts) {
+    const [x, y] = xy(p);
+    el('circle', {cx: x, cy: y, r: name === 'Rider' ? 9 : 7, fill: colour});
+    el('text', {x: x + 13, y: name === 'Rider' ? y - 8 : y + 16}, name);
+  }
+}
+
+// EventSource cannot send a bearer token, so read the stream with fetch.
+async function track(order, customer, signal) {
+  while (!signal.aborted) {
+    try {
+      const res = await fetch(`/api/orders/${order}/track`,
+        {headers: {Authorization: 'Bearer ' + customer.token}, signal});
+      if (!res.ok) throw new Error('Tracking failed (' + res.status + ')');
+      const reader = res.body.getReader(), dec = new TextDecoder();
+      let buf = '';
+      for (;;) {
+        const {done, value} = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, {stream: true});
+        let i;
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const block = buf.slice(0, i); buf = buf.slice(i + 2);
+          const kind = (block.match(/^event: (.*)$/m) || [])[1];
+          const line = (block.match(/^data: (.*)$/m) || [])[1];
+          if (!line) continue;
+          const d = JSON.parse(line);
+          showStatus(d.status);
+          if ('eta_minutes' in d && d.status !== 'DELIVERED' && S.status !== 'DELIVERED')
+            $('eta').textContent = d.eta_minutes == null ? '-' : d.eta_minutes + ' min';
+          if (d.lat != null) { S.rider = {lat: d.lat, lng: d.lng}; draw(); }
+          if (kind !== 'eta_updated' && kind !== 'rider_location') log('Live event: ' + kind);
+        }
+      }
+      if (S.status === 'DELIVERED' || S.status === 'CANCELLED') return;
+    } catch (e) {
+      if (signal.aborted) return;
+      log(e.message, true);
+    }
+    await sleep(2000);
+  }
+}
+
+// Riders ping continuously. The assigned one moves toward its target.
+function ping() {
+  for (const r of S.riders || []) {
+    if (r === S.assigned && S.target) {
+      const dy = S.target.lat - r.pos.lat, dx = S.target.lng - r.pos.lng;
+      const dist = Math.hypot(dx, dy), step = Math.min(dist, 0.0014);
+      if (dist) { r.pos.lat += dy / dist * step; r.pos.lng += dx / dist * step; }
+    }
+    api(`riders/${r.id}/location`, {actor: r, body: {...r.pos, speed: 8}}).catch(e => log(e.message, true));
+  }
+}
+
+async function createAccounts() {
+  stop.abort(); clearInterval(pinger); stop = new AbortController();
+  S = {centre: {lat: 28.4 + Math.random() * .4, lng: 77.0 + Math.random() * .4}};
+  S.drop = {lat: S.centre.lat + .006, lng: S.centre.lng + .012};
+  const a = await api('eval/actors', {body: {riders: 3, restaurants: 1, customers: 1, near: S.centre, rider_capacity: 2}});
+  S.customer = a.customers[0]; S.restaurant = a.restaurants[0]; S.riders = a.riders;
+  S.riders.forEach((r, i) => r.pos = {lat: S.centre.lat - .004 - .004 * i, lng: S.centre.lng - .003 * i});
+  S.rider = S.riders[0].pos;
+  ping(); pinger = setInterval(ping, 2500);
+  showStatus(undefined);
+  $('status').textContent = 'No order'; $('eta').textContent = $('total').textContent = '-';
+  $('answer').textContent = ''; $('ask').disabled = true;
+  [...$('steps').children].forEach(d => d.className = '');
+  draw(); log('Created 1 customer, 1 restaurant and 3 riders');
+}
+async function placeOrder() {
+  const o = await api('orders', {actor: S.customer, headers: {'Idempotency-Key': crypto.randomUUID()},
+    body: {restaurant_id: S.restaurant.id, delivery_location: S.drop, delivery_address: 'Demo address',
+           items: [{name: 'Margherita pizza', quantity: 2, unit_price: 25000}]}});
+  S.order = o;
+  $('total').textContent = '₹' + (o.total / 100).toFixed(2);
+  $('ask').disabled = false;
+  showStatus(o.status); log('Order placed');
+  track(o.id, S.customer, stop.signal);
+}
+async function pay() {
+  const raw = JSON.stringify({id: 'evt_' + crypto.randomUUID(), type: 'payment.succeeded',
+    data: {order_id: S.order.id, amount: S.order.total}});
+  const t = Math.floor(Date.now() / 1000), enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode($('secret').value),
+    {name: 'HMAC', hash: 'SHA-256'}, false, ['sign']);
+  const mac = await crypto.subtle.sign('HMAC', key, enc.encode(t + '.' + raw));
+  const hex = [...new Uint8Array(mac)].map(b => b.toString(16).padStart(2, '0')).join('');
+  await api('payments/webhook', {raw, headers: {'X-Signature': `t=${t},v1=${hex}`}});
+  log('Payment confirmed');
+}
+const status = (actor, s) => api(`orders/${S.order.id}/status`, {actor, body: {status: s}}).then(o => showStatus(o.status));
+async function acceptOffer() {
+  for (let n = 0; n < 40; n++) {
+    for (const r of S.riders) {
+      const {offers} = await api(`riders/${r.id}/offers`, {actor: r});
+      const f = offers.find(x => x.order_id === S.order.id);
+      if (f) {
+        await api(`riders/${r.id}/offers/${f.offer_id}/accept`, {actor: r, method: 'POST'});
+        S.assigned = r; S.rider = r.pos; S.target = S.centre;
+        log('Rider ' + (S.riders.indexOf(r) + 1) + ' accepted the offer');
+        return;
+      }
+    }
+    await sleep(500);
+  }
+  throw new Error('No offer arrived. Check that the worker and scheduler are running.');
+}
+
+const actions = [createAccounts, placeOrder, pay,
+  () => status(S.restaurant, 'ACCEPTED'),
+  () => status(S.restaurant, 'READY'),
+  acceptOffer,
+  async () => { await status(S.assigned, 'PICKED_UP'); S.target = S.drop; },
+  async () => { await status(S.assigned, 'DELIVERED'); S.target = null; }];
+
+async function run(i) {
+  busy = true; $('b0').disabled = $('auto').disabled = true; enable(-1);
+  let ok = false;
+  try { await actions[i](); ok = true; }
+  catch (e) { log(e.message, true); }
+  busy = false; $('b0').disabled = $('auto').disabled = false;
+  enable(ok ? i + 1 : i);
+  return ok;
+}
+for (let i = 0; i < 8; i++) $('b' + i).onclick = () => run(i);
+$('auto').onclick = async () => {
+  for (let i = 0; i < 8; i++) {
+    if (!await run(i)) return;
+    $('b0').disabled = $('auto').disabled = true; enable(-1);
+    await sleep(i === 5 || i === 6 ? 14000 : 1200);
+  }
+  $('b0').disabled = $('auto').disabled = false;
+};
+$('ask').onclick = async () => {
+  try {
+    const a = await api('support/ask', {actor: S.customer, body: {order_id: S.order.id, question: $('q').value}});
+    $('answer').textContent = a.answer;
+  } catch (e) { log(e.message, true); }
+};
+for (const s of STATES) {
+  const d = document.createElement('div'); d.textContent = s.replace('_', ' '); $('steps').append(d);
+}
+</script>
+</body>
+</html>

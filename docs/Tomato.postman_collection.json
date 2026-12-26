@@ -1,0 +1,336 @@
+{
+  "info": {
+    "name": "Tomato Live",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "1 \u00b7 Create actors",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/api/eval/actors",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"riders\":1,\"restaurants\":1,\"customers\":1,\"near\":{\"lat\":28.6139,\"lng\":77.209},\"rider_capacity\":2}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const a=pm.response.json();",
+              "for (const role of ['rider','restaurant','customer']) {",
+              "  const user=a[role+'s'][0];",
+              "  pm.collectionVariables.set(role,user.token);",
+              "  pm.collectionVariables.set(role+'_id',user.id);",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "2 \u00b7 Place order",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/api/orders",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "lunch-{{restaurant_id}}"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{customer}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"restaurant_id\":\"{{restaurant_id}}\",\"items\":[{\"name\":\"Lunch\",\"quantity\":1,\"unit_price\":12900}],\"delivery_location\":{\"lat\":28.62,\"lng\":77.22}}"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.collectionVariables.set('oid',pm.response.json().id);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "3 \u00b7 Confirm payment",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/api/payments/webhook",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"id\":\"evt_{{oid}}\",\"type\":\"payment.succeeded\",\"data\":{\"order_id\":\"{{oid}}\",\"amount\":12900}}"
+        }
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const t=Math.floor(Date.now()/1000);",
+              "const utf=new TextEncoder();",
+              "const key=await crypto.subtle.importKey('raw',utf.encode(pm.variables.get('secret')),{name:'HMAC',hash:'SHA-256'},false,['sign']);",
+              "const bytes=await crypto.subtle.sign('HMAC',key,utf.encode(t+'.'+pm.variables.replaceIn(pm.request.body.raw)));",
+              "const hex=Array.from(new Uint8Array(bytes)).map(b=>b.toString(16).padStart(2,'0')).join('');",
+              "pm.request.headers.upsert({key:'X-Signature',value:'t='+t+',v1='+hex});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "4 \u00b7 Accept at restaurant",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/api/orders/{{oid}}/status",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{restaurant}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"status\":\"ACCEPTED\"}"
+        }
+      },
+      "event": []
+    },
+    {
+      "name": "5 \u00b7 Update GPS",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/api/riders/{{rider_id}}/location",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{rider}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"lat\":28.6139,\"lng\":77.209}"
+        }
+      },
+      "event": []
+    },
+    {
+      "name": "6 \u00b7 Mark ready",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/api/orders/{{oid}}/status",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{restaurant}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"status\":\"READY\"}"
+        }
+      },
+      "event": []
+    },
+    {
+      "name": "7 \u00b7 Check offers after 1 second",
+      "request": {
+        "method": "GET",
+        "url": "{{base}}/api/riders/{{rider_id}}/offers",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{rider}}"
+          }
+        ]
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const offer=pm.response.json().offers.find(x=>x.order_id===pm.collectionVariables.get('oid'));",
+              "if (offer) pm.collectionVariables.set('offer',offer.offer_id);",
+              "else throw Error('Refresh GPS and poll again in one second');"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "8 \u00b7 Accept within 30 seconds",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/api/riders/{{rider_id}}/offers/{{offer}}/accept",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{rider}}"
+          }
+        ]
+      },
+      "event": []
+    },
+    {
+      "name": "9 \u00b7 Pick up",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/api/orders/{{oid}}/status",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{rider}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"status\":\"PICKED_UP\"}"
+        }
+      },
+      "event": []
+    },
+    {
+      "name": "10 \u00b7 Ask support",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/api/support/ask",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{customer}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"order_id\":\"{{oid}}\",\"question\":\"Where is my order?\"}"
+        }
+      },
+      "event": []
+    },
+    {
+      "name": "11 \u00b7 Deliver",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/api/orders/{{oid}}/status",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{rider}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"status\":\"DELIVERED\"}"
+        }
+      },
+      "event": []
+    },
+    {
+      "name": "12 \u00b7 Read order",
+      "request": {
+        "method": "GET",
+        "url": "{{base}}/api/orders/{{oid}}",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{customer}}"
+          }
+        ]
+      },
+      "event": []
+    },
+    {
+      "name": "Live tracking \u00b7 Open separately after step 8",
+      "request": {
+        "method": "GET",
+        "url": "{{base}}/api/orders/{{oid}}/track",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{customer}}"
+          }
+        ]
+      },
+      "event": []
+    }
+  ],
+  "variable": [
+    {
+      "key": "base",
+      "value": "http://localhost:8000"
+    },
+    {
+      "key": "secret",
+      "value": "whsec_aiopen_r2_test"
+    }
+  ]
+}

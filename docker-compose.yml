@@ -1,0 +1,66 @@
+x-python: &python
+  build: .
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql+asyncpg://tomato:${POSTGRES_PASSWORD:?Run configure.py first}@db:5432/tomato
+    REDIS_URL: redis://redis:6379/0
+    CELERY_BROKER_URL: redis://redis:6379/1
+    TEST_URL: http://api:8000
+  depends_on:
+    migrate: {condition: service_completed_successfully}
+  restart: unless-stopped
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: tomato
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: tomato
+    volumes: [pg:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "tomato"]
+      interval: 2s
+      timeout: 4s
+      retries: 25
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [cache:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 4s
+      retries: 25
+  migrate:
+    <<: *python
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    restart: "no"
+  api:
+    <<: *python
+    ports: ["8000:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://localhost:8000/health/ready')"]
+      interval: 5s
+      timeout: 4s
+      retries: 15
+  worker:
+    <<: *python
+    command: ["celery", "-A", "app.worker:celery", "worker", "-l", "INFO", "--concurrency=2"]
+  beat:
+    <<: *python
+    command: ["celery", "-A", "app.worker:celery", "beat", "-s", "/tmp/celerybeat", "-l", "INFO"]
+  tests:
+    <<: *python
+    profiles: ["test"]
+    build: {context: ., target: tests}
+    restart: "no"
+    depends_on:
+      api: {condition: service_healthy}
+
+volumes:
+  pg:
+  cache:

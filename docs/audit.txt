@@ -1,0 +1,47 @@
+ duplicate_accepted_orders
+---------------------------
+                         0
+(1 row)
+
+ capacity_violations
+---------------------
+                   0
+(1 row)
+
+ assignment_mismatches
+-----------------------
+                     0
+(1 row)
+
+ pending_without_job
+---------------------
+                   0
+(1 row)
+
+ late_acceptances
+------------------
+                0
+(1 row)
+
+   state   | count
+-----------+-------
+ EXPIRED   |     5
+ CANCELLED |     2
+ COMPLETED |   301
+(3 rows)
+
+  status   | count
+-----------+-------
+ CANCELLED |     7
+ DELIVERED |   301
+(2 rows)
+
+ peak_orders_per_rider | historical_violations
+-----------------------+-----------------------
+                     2 |                     0
+(1 row)
+
+ count | avg_first_offer_seconds | p95_first_offer_seconds | max_first_offer_seconds
+-------+-------------------------+-------------------------+-------------------------
+   301 |                   0.254 |                0.473761 |                0.584884
+(1 row)

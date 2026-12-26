@@ -1,0 +1,11 @@
+.env
+*.db
+*.log
+.venv/
+__pycache__/
+.*_cache/
+celerybeat*
+*.pyc
+coverage.xml
+.coverage
+report.json
